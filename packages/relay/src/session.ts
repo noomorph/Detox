@@ -837,6 +837,9 @@ export class RelaySession {
           this.#logError(
             `node "${nodeName}" rejected the RELAY's credentials (2005) — check its token in --nodes`,
           );
+        } else {
+          // The operator's log gets the OS-level cause the client's answer leaves out.
+          this.#logError(`node "${nodeName}" could not be reached: ${dialFailureText(err)}`);
         }
         // @issue DTX-7029: the outcome message is built from the configured name and code alone, never the dial error's text (it names the node's URL).
         settle({
@@ -1006,4 +1009,11 @@ export class RelaySession {
   #respondError(id: string, error: WireErrorShape): void {
     this.#client.send({ jsonrpc: '2.0', id, error });
   }
+}
+
+/** `message (cause message)` down the cause chain — e.g. `connect EHOSTUNREACH 10.0.0.5:8099`. */
+function dialFailureText(err: unknown): string {
+  const parts: string[] = [];
+  for (let e: unknown = err; e instanceof Error && parts.length < 4; e = e.cause) parts.push(e.message);
+  return parts.length > 0 ? parts.join(' ← ') : String(err);
 }

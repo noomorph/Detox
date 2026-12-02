@@ -608,6 +608,18 @@ describe('allocation fan-out', () => {
     expect(h.received[0].result).toBeDefined();
   });
 
+  it("an unreachable node's OS-level cause reaches the relay's log", async () => {
+    const dialError = new Error('could not connect to node "mac-dead" at ws://10.0.0.5:8099', {
+      cause: new Error('connect EHOSTUNREACH 10.0.0.5:8099'),
+    });
+    const h = harness([fakeNode('mac-dead', { dialError })]);
+    h.client.send(allocFrame('1'));
+    await flush();
+    expect(h.logs).toContain(
+      'node "mac-dead" could not be reached: could not connect to node "mac-dead" at ws://10.0.0.5:8099 ← connect EHOSTUNREACH 10.0.0.5:8099',
+    );
+  });
+
   it('2011 fails NOW — forwarded verbatim, later nodes never dialed', async () => {
     const judging = fakeNode('mac-a', {
       onFrame: (f, api) => {
