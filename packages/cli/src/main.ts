@@ -48,6 +48,9 @@ import {
   buildRunnerEnv,
   serverSectionToArgs,
   collectBuildCommands,
+  SERVER_FLAGS,
+  RELAY_FLAGS,
+  SERVER_SETTING_FLAGS,
 } from './argv';
 
 const USAGE = `
@@ -210,16 +213,6 @@ async function runBuild(rest: readonly string[]): Promise<void> {
   }
 }
 
-const SERVER_FLAGS = new Set([
-  '--restart', '--port', '--host', '--token', '--max-pool', '--blob-budget', '--keepalive-window',
-  '--help', '-h', '-c', '--configuration', '-C', '--config-path',
-]);
-// A relay has no pool flags of any kind: it owns no devices.
-const RELAY_FLAGS = new Set([
-  '--nodes', '--port', '--host', '--token', '--blob-budget', '--keepalive-window',
-  '--help', '-h', '-c', '--configuration', '-C', '--config-path',
-]);
-
 async function runServe(verb: 'server' | 'relay', rest: readonly string[]): Promise<void> {
   refuseUnknownFlags(verb, rest, verb === 'server' ? SERVER_FLAGS : RELAY_FLAGS);
   // Help goes straight to the delegated main — a broken discoverable config
@@ -231,8 +224,7 @@ async function runServe(verb: 'server' | 'relay', rest: readonly string[]): Prom
     return;
   }
   if (verb === 'server' && rest.includes('--restart')) {
-    const servingFlags = ['--port', '--host', '--token', '--max-pool', '--blob-budget', '--keepalive-window'];
-    const conflicting = servingFlags.find((flag) => rest.includes(flag));
+    const conflicting = SERVER_SETTING_FLAGS.find((flag) => rest.includes(flag));
     if (conflicting !== undefined) {
       throw new UsageError(
         `detox server --restart manages the detached local helper; ${conflicting} starts an operator-owned server. Use one mode at a time.`,

@@ -10,12 +10,17 @@
 import path from 'node:path';
 
 import { describe, it, expect } from 'vitest';
+import type { SettingDescriptor } from '@detox-remote/core';
+import { SERVER_SETTINGS } from '@detox-remote/server';
+import { RELAY_SETTINGS } from 'detox-relay';
 
 import {
   buildRunnerEnv,
   buildRunnerInvocation,
   collectBuildCommands,
   refuseUnknownFlags,
+  RELAY_FLAGS,
+  SERVER_FLAGS,
   serverSectionToArgs,
   splitCliArgv,
 } from '../argv';
@@ -62,6 +67,19 @@ describe('refuseUnknownFlags', () => {
   it('known flags and non-flag tokens pass', () => {
     expect(() => refuseUnknownFlags('server', ['--port', '8099', 'value', '-p', '1'], KNOWN)).not.toThrow();
     expect(() => refuseUnknownFlags('build', [], new Set())).not.toThrow();
+  });
+});
+
+describe('the serving verbs accept every flag their --help prints', () => {
+  it.each([
+    ['server', SERVER_SETTINGS, SERVER_FLAGS],
+    ['relay', RELAY_SETTINGS, RELAY_FLAGS],
+  ] as const)('detox %s', (verb, settings, known) => {
+    const declared = settings.flatMap((d: SettingDescriptor) => (d.flag === undefined ? [] : [d.flag]));
+    expect(declared).toContain('--log-level');
+    for (const flag of declared) {
+      expect(() => refuseUnknownFlags(verb, [flag, 'x'], known)).not.toThrow();
+    }
   });
 });
 

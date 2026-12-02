@@ -13,7 +13,7 @@
  */
 import path from 'node:path';
 
-import { toChildArgs } from '@detox-remote/core';
+import { toChildArgs, type SettingDescriptor } from '@detox-remote/core';
 import { SERVER_SETTINGS } from '@detox-remote/server';
 import { RELAY_SETTINGS } from 'detox-relay';
 
@@ -50,6 +50,16 @@ export function splitCliArgv(argv: readonly string[]): SplitArgv {
   }
   return { configuration, configPath, forwarded };
 }
+
+const COMMON_SERVING_FLAGS = ['--help', '-h', ...CONFIGURATION_FLAGS, ...CONFIG_PATH_FLAGS];
+
+/** Every flag a setting declares — the same registry `--help` is printed from. */
+export const SERVER_SETTING_FLAGS: readonly string[] = SERVER_SETTINGS.flatMap((d: SettingDescriptor) => (d.flag === undefined ? [] : [d.flag]));
+const RELAY_SETTING_FLAGS = RELAY_SETTINGS.flatMap((d: SettingDescriptor) => (d.flag === undefined ? [] : [d.flag]));
+
+export const SERVER_FLAGS: ReadonlySet<string> = new Set(['--restart', ...SERVER_SETTING_FLAGS, ...COMMON_SERVING_FLAGS]);
+// `--nodes` is the relay's roster: config-shaped, so it is not a registry setting.
+export const RELAY_FLAGS: ReadonlySet<string> = new Set(['--nodes', ...RELAY_SETTING_FLAGS, ...COMMON_SERVING_FLAGS]);
 
 /** The verbs that own their whole flag surface refuse a stranger by name. */
 export function refuseUnknownFlags(
