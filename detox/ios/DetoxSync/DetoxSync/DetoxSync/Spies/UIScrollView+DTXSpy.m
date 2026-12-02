@@ -37,6 +37,7 @@ static const void* _DTXScrollViewSRKey = &_DTXScrollViewSRKey;
 
 - (void)__detox_sync__scrollViewWillBeginDragging
 {
+	[self __detox_sync_resetSyncResource];
 	DTXSingleEventSyncResource* sr = [DTXSingleEventSyncResource singleUseSyncResourceWithObjectDescription:self.description eventDescription:@"Scroll View Scroll"];
 	objc_setAssociatedObject(self, _DTXScrollViewSRKey, sr, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 	
@@ -54,7 +55,7 @@ static const void* _DTXScrollViewSRKey = &_DTXScrollViewSRKey;
 {
 	[self __detox_sync__scrollViewDidEndDraggingWithDeceleration:arg1];
 
-    [self __detox_sync_resetSyncResource];
+    if (!arg1) { [self __detox_sync_resetSyncResource]; } // deceleration ends it
 }
 
 - (void)__detox_sync__scrollViewDidEndDecelerating
