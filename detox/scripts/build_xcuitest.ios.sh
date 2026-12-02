@@ -47,6 +47,12 @@ process_xctestrun() {
 
     # Copy the parent directory of the .xctestrun file, which contains the .xctestrun file and its associated binaries
     cp -r "$(dirname "${xctestrun_file}")" "${output_dir}"
+
+    # The build machine's absolute source path (coverage only); meaningless anywhere else.
+    local shipped_xctestrun
+    shipped_xctestrun=$(find "${output_dir}" -name "*.xctestrun")
+    sed -i '' '/<key>SourceFilesCommonPathPrefix<\/key>/{N;d;}' "${shipped_xctestrun}"
+    plutil -lint "${shipped_xctestrun}" >/dev/null
 }
 
 main() {

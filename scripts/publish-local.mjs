@@ -5,12 +5,17 @@
  *   node scripts/publish-local.mjs --tag alpha
  *   node scripts/publish-local.mjs --tag alpha --dry-run --skip-ios
  *   node scripts/publish-local.mjs --tag v21 --version 21.1.0-alpha.0
+ *   node scripts/publish-local.mjs --tag alpha --name @scope/detox
+ *
+ * `--name` publishes `detox` alone under another name. The rename is applied
+ * to the packed tarball only: the workspaces keep depending on `detox`.
  *
  * Every slow step runs before the OTP prompt: `npm publish <file>.tgz` skips
  * `prepack`, so a 30-second code only has to survive the upload, not a rebuild.
  */
 import { execFileSync, execSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline/promises';
 import { fileURLToPath } from 'node:url';
@@ -46,13 +51,15 @@ function die(msg) {
 }
 
 function parseArgs(argv) {
-  const opts = { tag: null, version: null, dryRun: false, skipIos: false, otpOnce: false };
+  const opts = { tag: null, version: null, name: null, dryRun: false, skipIos: false, otpOnce: false };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '--tag') opts.tag = argv[++i];
     else if (arg.startsWith('--tag=')) opts.tag = arg.slice('--tag='.length);
     else if (arg === '--version') opts.version = argv[++i];
     else if (arg.startsWith('--version=')) opts.version = arg.slice('--version='.length);
+    else if (arg === '--name') opts.name = argv[++i];
+    else if (arg.startsWith('--name=')) opts.name = arg.slice('--name='.length);
     else if (arg === '--dry-run') opts.dryRun = true;
     else if (arg === '--skip-ios') opts.skipIos = true;
     else if (arg === '--otp-once') opts.otpOnce = true;
@@ -69,7 +76,20 @@ function parseArgs(argv) {
   if (opts.tag === 'latest') {
     die('--tag latest is not something this script will do. Use scripts/publish.sh or npm directly.');
   }
+  if (opts.name !== null && !/^@[a-z0-9-]+\/[a-z0-9._-]+$/.test(opts.name)) {
+    die(`--name ${String(opts.name)} is not a scoped npm package name (@scope/name).`);
+  }
   return opts;
+}
+
+/** The package directories this run ships: `--name` ships `detox` alone. */
+function shipped() {
+  return opts.name ? ['detox'] : PACKAGES;
+}
+
+/** The registry name a package directory is published under. */
+function npmName(pkg) {
+  return pkg === 'detox' && opts.name ? opts.name : pkg;
 }
 
 function readJson(file) {
@@ -95,7 +115,8 @@ function preflight() {
   try {
     who = run('npm', ['whoami']).trim();
   } catch {
-    die(
+    if (opts.dryRun) who = c.yellow('not logged in (fine for --dry-run)');
+    else die(
       'npm is not authenticated on this machine.\n' +
         '  Run `npm login` yourself first (it needs its own OTP), then re-run this script.',
     );
@@ -132,19 +153,20 @@ function resolveVersion(opts) {
   if (!semver.valid(next)) die(`--version ${next} is not valid semver`);
 
   info(`current root version : ${current}`);
-  info(`publishing as        : ${c.bold(next)}   dist-tag ${c.bold(opts.tag)}`);
+  const name = npmName('detox');
+  info(`publishing as        : ${name}@${c.bold(next)}   dist-tag ${c.bold(opts.tag)}`);
 
   try {
-    const published = JSON.parse(run('npm', ['view', 'detox', 'versions', '--json'])).filter((v) => semver.valid(v));
+    const published = JSON.parse(run('npm', ['view', name, 'versions', '--json'])).filter((v) => semver.valid(v));
     // An older `rc` outranks any `alpha` of the same tuple, so `detox@<major>` can
     // resolve to an abandoned line rather than to this build. Warn, don't block.
     const range = `^${next}`;
     const rival = String(semver.maxSatisfying([...published, next], range, { includePrerelease: true }) ?? '');
     if (rival !== '' && rival !== next) {
       console.log(
-        `  ${c.yellow('!')} ${next} does NOT win its own range: \`detox@${semver.major(next)}\` / \`detox@${range}\`\n` +
+        `  ${c.yellow('!')} ${next} does NOT win its own range: \`${name}@${semver.major(next)}\` / \`${name}@${range}\`\n` +
           `      resolves to ${c.bold(rival)} — the abandoned earlier v21 line — not to this build.\n` +
-          `      Install \`detox@${opts.tag}\` or the exact version. Expected for an alpha; to beat it,\n` +
+          `      Install \`${name}@${opts.tag}\` or the exact version. Expected for an alpha; to beat it,\n` +
           `      pass a --version above ${rival}.`,
       );
     }
@@ -153,8 +175,8 @@ function resolveVersion(opts) {
   }
 
   try {
-    run('npm', ['view', `detox@${next}`, 'version'], { stdio: 'pipe' });
-    die(`detox@${next} is already published. Pass a different --version.`);
+    run('npm', ['view', `${name}@${next}`, 'version'], { stdio: 'pipe' });
+    die(`${name}@${next} is already published. Pass a different --version.`);
   } catch (err) {
     if (!/E404|404/.test(String(err.stdout ?? '') + String(err.stderr ?? '') + err.message)) throw err;
   }
@@ -184,8 +206,8 @@ function packIos(opts) {
     }
     info(`reusing existing tarballs ${c.dim('(--skip-ios)')}`);
   } else {
-    info('running scripts/ci.ios-release.sh (sources + framework + XCUITest) — a few minutes…');
-    execSync('scripts/ci.ios-release.sh', { cwd: repoRoot, stdio: 'inherit' });
+    info('running detox/scripts/pack_ios.sh (sources + framework + XCUITest) — a few minutes…');
+    execSync('scripts/pack_ios.sh', { cwd: path.join(repoRoot, 'detox'), stdio: 'inherit' });
   }
 
   const tbz = fs.readdirSync(path.join(repoRoot, 'detox')).filter((f) => f.endsWith('.tbz')).sort();
@@ -198,16 +220,47 @@ function packIos(opts) {
   for (const f of tbz) info(`${f} ${c.dim(mb(fs.statSync(path.join(repoRoot, 'detox', f)).size))}`);
 }
 
+/**
+ * Repacks `tarball` (in `dir`) under `name`, pointing its links at the fork the
+ * name belongs to. Nothing but package.json changes; returns the new file name.
+ */
+function renamePacked(dir, tarball, name) {
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'detox-rename-'));
+  try {
+    execFileSync('tar', ['-xzf', path.join(dir, tarball), '-C', work]);
+    const file = path.join(work, 'package', 'package.json');
+    const json = readJson(file);
+    const owner = name.slice(1, name.indexOf('/'));
+    json.name = name;
+    json.repository = { type: 'git', url: `https://github.com/${owner}/Detox.git` };
+    json.bugs = { url: `https://github.com/${owner}/Detox/issues` };
+    json.homepage = `https://github.com/${owner}/Detox#readme`;
+    fs.writeFileSync(file, `${JSON.stringify(json, null, 2)}\n`);
+    const out = execFileSync('npm', ['pack', '--ignore-scripts', '--pack-destination', dir], {
+      cwd: path.join(work, 'package'),
+      encoding: 'utf8',
+    })
+      .trim()
+      .split('\n')
+      .pop();
+    fs.rmSync(path.join(dir, tarball));
+    return out;
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+}
+
 function packPackages(version) {
   step('Pack (this is the slow part — it runs prepack: yarn build + build:types)');
   const tarballs = {};
-  for (const pkg of PACKAGES) {
+  for (const pkg of shipped()) {
     const dir = path.join(repoRoot, pkg);
     // `--ignore-scripts=false`: a user-level `ignore-scripts=true` in ~/.npmrc would
     // otherwise skip prepack, publishing whatever stale dist/ happens to lie around.
-    const out = execFileSync('npm', ['pack', '--ignore-scripts=false'], { cwd: dir, encoding: 'utf8' }).trim().split('\n').pop();
+    let out = execFileSync('npm', ['pack', '--ignore-scripts=false'], { cwd: dir, encoding: 'utf8' }).trim().split('\n').pop();
+    if (!fs.existsSync(path.join(dir, out))) die(`npm pack in ${pkg} produced no tarball (${out})`);
+    if (npmName(pkg) !== pkg) out = renamePacked(dir, out, npmName(pkg));
     const file = path.join(dir, out);
-    if (!fs.existsSync(file)) die(`npm pack in ${pkg} produced no tarball (${out})`);
     tarballs[pkg] = file;
 
     const listed = execFileSync('tar', ['-tzf', file], { encoding: 'utf8' }).split('\n').filter(Boolean);
@@ -215,7 +268,7 @@ function packPackages(version) {
     const hasDistIndex = listed.some((f) => f === 'package/dist/index.js');
     const hasDistTypes = listed.some((f) => f === 'package/dist/index.d.ts');
 
-    info(`${c.bold(pkg)}@${version} → ${out}`);
+    info(`${c.bold(npmName(pkg))}@${version} → ${out}`);
     info(`  ${mb(fs.statSync(file).size)}, ${listed.length} files`);
     if (pkg === 'detox') {
       const mark = (ok) => (ok ? c.green('✓') : c.red('✗'));
@@ -252,13 +305,13 @@ async function publish(tarballs, version, opts) {
   try {
     step('Publish');
     console.log(`  About to publish, to ${c.bold('https://registry.npmjs.org')}:`);
-    for (const pkg of PACKAGES) console.log(`    ${pkg}@${c.bold(version)}  --tag ${c.bold(opts.tag)}`);
+    for (const pkg of shipped()) console.log(`    ${npmName(pkg)}@${c.bold(version)}  --tag ${c.bold(opts.tag)}`);
     if (opts.dryRun) console.log(`  ${c.yellow('DRY RUN — nothing will actually be sent.')}`);
 
     const go = await ask(rl, `\n  Type ${c.bold('yes')} to continue: `);
     if (go !== 'yes') die('Aborted by user.');
 
-    for (const pkg of PACKAGES) {
+    for (const pkg of shipped()) {
       let otp = opts.otpOnce ? sharedOtp : null;
 
       for (let attempt = 1; ; attempt++) {
@@ -267,18 +320,20 @@ async function publish(tarballs, version, opts) {
             `\n  ${c.bold(`Open your Authenticator now.`)} Everything is already built —\n` +
               `  ${c.dim(`only the upload of ${mb(fs.statSync(tarballs[pkg]).size)} happens after you hit enter.`)}`,
           );
-          otp = await ask(rl, `  OTP for ${c.bold(pkg)} (blank if your 2FA does not gate writes): `);
+          otp = await ask(rl, `  OTP for ${c.bold(npmName(pkg))} (blank if your 2FA does not gate writes): `);
           if (opts.otpOnce) sharedOtp = otp;
         }
 
         const args = ['publish', tarballs[pkg], '--tag', opts.tag];
+        // A scoped package is private by default; its first publish must say otherwise.
+        if (npmName(pkg).startsWith('@')) args.push('--access', 'public');
         if (otp) args.push(`--otp=${otp}`);
         if (opts.dryRun) args.push('--dry-run');
 
         try {
           const started = Date.now();
           execFileSync('npm', args, { cwd: repoRoot, stdio: 'inherit' });
-          console.log(`  ${c.green('✓')} ${pkg}@${version} published in ${((Date.now() - started) / 1000).toFixed(1)}s`);
+          console.log(`  ${c.green('✓')} ${npmName(pkg)}@${version} published in ${((Date.now() - started) / 1000).toFixed(1)}s`);
           published.push(pkg);
           break;
         } catch (err) {
@@ -292,7 +347,7 @@ async function publish(tarballs, version, opts) {
           if (/E404|E403|403|404/.test(text)) {
             console.log(
               `\n  ${c.red('Registry refused the write.')} On an existing package npm masks 401/403 as 404 —\n` +
-                `  it means this account cannot publish ${pkg}, not that the package is missing.`,
+                `  it means this account cannot publish ${npmName(pkg)}, not that the package is missing.`,
             );
           }
           throw err;
@@ -309,14 +364,15 @@ function verify(version, opts, published) {
   step('Verify');
   for (const pkg of published) {
     try {
-      const v = run('npm', ['view', `${pkg}@${version}`, 'version']).trim();
-      const tagged = run('npm', ['view', pkg, `dist-tags.${opts.tag}`]).trim();
-      console.log(`  ${c.green('✓')} ${pkg}@${v} is live; dist-tag ${opts.tag} → ${tagged}`);
+      const v = run('npm', ['view', `${npmName(pkg)}@${version}`, 'version']).trim();
+      const tagged = run('npm', ['view', npmName(pkg), `dist-tags.${opts.tag}`]).trim();
+      console.log(`  ${c.green('✓')} ${npmName(pkg)}@${v} is live; dist-tag ${opts.tag} → ${tagged}`);
     } catch {
-      console.log(`  ${c.yellow('!')} ${pkg}@${version} not visible yet — the registry CDN lags a few seconds.`);
+      console.log(`  ${c.yellow('!')} ${npmName(pkg)}@${version} not visible yet — the registry CDN lags a few seconds.`);
     }
   }
-  console.log(`\n  Install it with:  ${c.bold(`npm i detox@${opts.tag}`)}   ${c.dim(`(or detox@${version})`)}`);
+  const spec = opts.name ? `detox@npm:${opts.name}@${opts.tag}` : `detox@${opts.tag}`;
+  console.log(`\n  Install it with:  ${c.bold(`npm i ${spec}`)}   ${c.dim(`(or the exact ${version})`)}`);
 }
 
 let opts, next;
